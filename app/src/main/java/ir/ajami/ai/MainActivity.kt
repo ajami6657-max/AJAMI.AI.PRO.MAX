@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var fresh: Button
     private lateinit var pick: Button
     private lateinit var modeButton: Button
-    private val history = JSONArray()
+    private var history = JSONArray()
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importModel(uri)
@@ -90,13 +90,11 @@ class MainActivity : ComponentActivity() {
             EngineConfig(modelPath = model.path, backend = backend, cacheDir = cacheDir.path)
         ).also { it.initialize() }
         if (!prefs.getBoolean("skipGpu", false)) {
-            prefs.edit().putBoolean("skipGpu", true).commit()
             try {
-                val gpu = start(Backend.GPU())
-                prefs.edit().putBoolean("skipGpu", false).commit()
-                return gpu
+                return start(Backend.GPU())
             } catch (e: Exception) {
-                android.util.Log.w("AjamiAI", "GPU failed; falling back to CPU", e)
+                prefs.edit().putBoolean("skipGpu", true).apply()
+                android.util.Log.w("AjamiAI", "GPU failed; falling back to CPU on this and future launches", e)
             }
         }
         return start(Backend.CPU())
@@ -112,7 +110,7 @@ class MainActivity : ComponentActivity() {
                     contentResolver.openInputStream(uri)!!.use { src ->
                         tmp.outputStream().use { src.copyTo(it, 1 shl 20) }
                     }
-                    check(tmp.renameTo(model))
+                    java.nio.file.Files.move(tmp.toPath(), model.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
                 }
                 engine?.close()
                 engine = null
@@ -127,7 +125,7 @@ class MainActivity : ComponentActivity() {
     private fun newChat() {
         chat?.close()
         chat = engine?.createConversation(ConversationConfig(systemInstruction = Contents.of(SYSTEM)))
-        history.put(JSONObject().put("role", "system").put("content", SYSTEM))
+        history = JSONArray()
         list.removeAllViews()
         status.text = when (mode) {
             "offline" -> "حالت آفلاین"
@@ -168,6 +166,8 @@ class MainActivity : ComponentActivity() {
                             answer.text = out.toString()
                             scroll.post { scroll.scrollTo(0, list.height) }
                         }
+                        history.put(JSONObject().put("role", "user").put("content", question))
+                        history.put(JSONObject().put("role", "assistant").put("content", out.toString()))
                     }
                 } else {
                     val current = chat
@@ -214,7 +214,10 @@ class MainActivity : ComponentActivity() {
         val messages = JSONArray()
         messages.put(JSONObject().put("role", "system").put("content", SYSTEM))
         val recent = (0 until history.length()).toList().takeLast(12)
-        for (i in recent) messages.put(history.getJSONObject(i))
+        for (i in recent) {
+            val item = history.getJSONObject(i)
+            if (item.optString("role") != "system") messages.put(item)
+        }
         messages.put(JSONObject().put("role", "user").put("content", question))
         val body = JSONObject()
             .put("model", modelName)
